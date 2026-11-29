@@ -63,8 +63,30 @@ def publish(folder):
     return result
 
 
+def due_folders():
+    """Alle noch nicht veröffentlichten Posts, deren Zeitpunkt erreicht ist."""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    due = []
+    for name in sorted(os.listdir("posts")):
+        folder = f"posts/{name}"
+        if not os.path.exists(f"{folder}/caption.txt"):
+            continue
+        if os.path.exists(f"{folder}/published.json") or os.path.exists(f"{folder}/dryrun"):
+            continue
+        at_file = f"{folder}/publish_at.txt"
+        if os.path.exists(at_file):
+            with open(at_file) as f:
+                at = datetime.fromisoformat(f.read().strip())
+            if at > now:
+                print(f"{folder}: geplant für {at.isoformat()}, noch nicht fällig")
+                continue
+        due.append(folder)
+    return due
+
+
 if __name__ == "__main__":
-    folders = [a.rstrip("/") for a in sys.argv[1:]]
+    folders = [a.rstrip("/") for a in sys.argv[1:]] or due_folders()
     if not folders:
         print("Keine neuen Posts gefunden.")
     for folder in folders:
