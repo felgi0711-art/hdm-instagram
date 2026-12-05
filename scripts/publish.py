@@ -1,7 +1,8 @@
 """Veröffentlicht freigegebene Posts aus posts/<name>/ auf Instagram.
 
 Jeder Post-Ordner enthält:
-  image.jpg     Bild (JPEG, 4:5, max. 8 MB)
+  image.jpg     Bild (JPEG, 4:5, max. 8 MB)  -> Einzelbild-Post
+  oder 01.jpg, 02.jpg, ... (2 bis 10 Bilder)  -> Karussell, Reihenfolge nach Dateiname
   caption.txt   Text inkl. Hashtags
 Nach dem Posten wird published.json in den Ordner geschrieben.
 """
@@ -35,22 +36,41 @@ def call(method, path, **params):
         raise SystemExit(f"API-Fehler {e.code} bei {path}: {body}")
 
 
+def wait_ready(container, label):
+    for _ in range(30):
+        status = call("GET", container, fields="status_code").get("status_code")
+        if status == "FINISHED":
+            return
+        if status == "ERROR":
+            raise SystemExit(f"{label}: Instagram konnte das Bild nicht verarbeiten")
+        time.sleep(5)
+    raise SystemExit(f"{label}: Instagram hat das Bild nicht rechtzeitig verarbeitet")
+
+
 def publish(folder):
     if os.path.exists(os.path.join(folder, "published.json")):
         print(f"{folder}: schon veröffentlicht, übersprungen")
         return None
     with open(os.path.join(folder, "caption.txt"), encoding="utf-8") as f:
         caption = f.read().strip()
-    image_url = f"https://raw.githubusercontent.com/{REPO}/{SHA}/{folder}/image.jpg"
-
-    container = call("POST", f"{IG_USER_ID}/media", image_url=image_url, caption=caption)["id"]
-    for _ in range(30):
-        status = call("GET", container, fields="status_code").get("status_code")
-        if status == "FINISHED":
-            break
-        if status == "ERROR":
-            raise SystemExit(f"{folder}: Instagram konnte das Bild nicht verarbeiten")
-        time.sleep(5)
+    base = f"https://raw.githubusercontent.com/{REPO}/{SHA}/{folder}"
+    slides = sorted(f for f in os.listdir(folder)
+                    if f.lower().endswith(".jpg") and f[:2].isdigit())
+    if os.path.exists(os.path.join(folder, "image.jpg")) or not slides:
+        container = call("POST", f"{IG_USER_ID}/media",
+                         image_url=f"{base}/image.jpg", caption=caption)["id"]
+    else:
+        if not 2 <= len(slides) <= 10:
+            raise SystemExit(f"{folder}: Karussell braucht 2 bis 10 Bilder, gefunden {len(slides)}")
+        children = []
+        for name in slides:
+            child = call("POST", f"{IG_USER_ID}/media",
+                         image_url=f"{base}/{name}", is_carousel_item="true")["id"]
+            wait_ready(child, f"{folder}/{name}")
+            children.append(child)
+        container = call("POST", f"{IG_USER_ID}/media", media_type="CAROUSEL",
+                         children=",".join(children), caption=caption)["id"]
+    wait_ready(container, folder)
     if os.path.exists(os.path.join(folder, "dryrun")):
         print(f"{folder}: Probelauf ok, Bild von Instagram angenommen (nicht veröffentlicht)")
         return None
