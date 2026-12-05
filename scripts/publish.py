@@ -36,6 +36,35 @@ def call(method, path, **params):
         raise SystemExit(f"API-Fehler {e.code} bei {path}: {body}")
 
 
+def jpeg_size(path):
+    """Breite und Höhe aus dem JPEG-Header lesen (ohne Zusatzbibliothek)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:2] != b"\xff\xd8":
+        raise SystemExit(f"{path}: keine JPEG-Datei")
+    i = 2
+    while i < len(data):
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        length = int.from_bytes(data[i + 2:i + 4], "big")
+        if marker in (0xC0, 0xC1, 0xC2):
+            h = int.from_bytes(data[i + 5:i + 7], "big")
+            w = int.from_bytes(data[i + 7:i + 9], "big")
+            return w, h
+        i += 2 + length
+    raise SystemExit(f"{path}: Bildgröße nicht lesbar")
+
+
+def check_images(folder, names):
+    """Qualitäts-Check vor dem Posten: mind. 1080 px breit, Format 4:5."""
+    for name in names:
+        w, h = jpeg_size(os.path.join(folder, name))
+        if w < 1080 or abs(w / h - 0.8) > 0.01:
+            raise SystemExit(f"{folder}/{name}: {w}x{h} px. Nötig: mind. 1080 px breit im Format 4:5 (z. B. 1080x1350)")
+
+
 def wait_ready(container, label):
     for _ in range(30):
         status = call("GET", container, fields="status_code").get("status_code")
@@ -57,11 +86,13 @@ def publish(folder):
     slides = sorted(f for f in os.listdir(folder)
                     if f.lower().endswith(".jpg") and f[:2].isdigit())
     if os.path.exists(os.path.join(folder, "image.jpg")) or not slides:
+        check_images(folder, ["image.jpg"])
         container = call("POST", f"{IG_USER_ID}/media",
                          image_url=f"{base}/image.jpg", caption=caption)["id"]
     else:
         if not 2 <= len(slides) <= 10:
             raise SystemExit(f"{folder}: Karussell braucht 2 bis 10 Bilder, gefunden {len(slides)}")
+        check_images(folder, slides)
         children = []
         for name in slides:
             child = call("POST", f"{IG_USER_ID}/media",
