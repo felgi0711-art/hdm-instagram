@@ -76,12 +76,33 @@ def wait_ready(container, label):
     raise SystemExit(f"{label}: Instagram hat das Bild nicht rechtzeitig verarbeitet")
 
 
+def already_on_instagram(caption):
+    """Schutz vor Doppelposts: Gibt es unter den letzten Posts schon einen mit derselben Caption?"""
+    recent = call("GET", f"{IG_USER_ID}/media", fields="caption,permalink,timestamp", limit="15")
+    for m in recent.get("data", []):
+        if (m.get("caption") or "").strip() == caption:
+            return m
+    return None
+
+
+def save_result(folder, result):
+    with open(os.path.join(folder, "published.json"), "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=2)
+
+
 def publish(folder):
     if os.path.exists(os.path.join(folder, "published.json")):
         print(f"{folder}: schon veröffentlicht, übersprungen")
         return None
     with open(os.path.join(folder, "caption.txt"), encoding="utf-8") as f:
         caption = f.read().strip()
+    if not os.path.exists(os.path.join(folder, "dryrun")):
+        existing = already_on_instagram(caption)
+        if existing:
+            save_result(folder, {"media_id": existing.get("id"), "permalink": existing.get("permalink"),
+                                 "timestamp": existing.get("timestamp"), "note": "bereits online, nicht erneut gepostet"})
+            print(f"{folder}: steht schon auf Instagram ({existing.get('permalink')}), NICHT erneut gepostet")
+            return None
     base = f"https://raw.githubusercontent.com/{REPO}/{SHA}/{folder}"
     slides = sorted(f for f in os.listdir(folder)
                     if f.lower().endswith(".jpg") and f[:2].isdigit())
@@ -106,10 +127,14 @@ def publish(folder):
         print(f"{folder}: Probelauf ok, Bild von Instagram angenommen (nicht veröffentlicht)")
         return None
     media_id = call("POST", f"{IG_USER_ID}/media_publish", creation_id=container)["id"]
-    info = call("GET", media_id, fields="permalink,timestamp")
+    # Sofort festhalten, damit ein späterer Fehler nie zu einem zweiten Post führt
+    save_result(folder, {"media_id": media_id})
+    try:
+        info = call("GET", media_id, fields="permalink,timestamp")
+    except SystemExit:
+        info = {}
     result = {"media_id": media_id, **info}
-    with open(os.path.join(folder, "published.json"), "w", encoding="utf-8") as f:
-        json.dump(result, f, indent=2)
+    save_result(folder, result)
     print(f"{folder}: veröffentlicht -> {info.get('permalink')}")
     return result
 
@@ -140,5 +165,8 @@ if __name__ == "__main__":
     folders = [a.rstrip("/") for a in sys.argv[1:]] or due_folders()
     if not folders:
         print("Keine neuen Posts gefunden.")
-    for folder in folders:
+    # Höchstens ein Post pro Lauf, damit nie zwei Posts gleichzeitig online gehen
+    for folder in folders[:1]:
         publish(folder)
+    if len(folders) > 1:
+        print("Weitere fällige Posts warten auf den nächsten Lauf:", ", ".join(folders[1:]))
